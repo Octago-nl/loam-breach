@@ -1,0 +1,20 @@
+{
+  "slug": "loam-breach",
+  "mechanic": "dig through soft earth tunnels to harvest a glowing-ore quota before a draining countdown opens the exit gate; carve horizontally or vertically, but overhead rock chunks undercut from a slope you've also carved ROLL down that slope (a momentum/rolling physics model, not a simple vertical drop-and-crush), so route-planning is about slope shape as much as timing; a roaming subterranean hazard-grub patrols dug tunnels (it does not spread or grow — it hunts) and can be lured into a rolling rock chunk to be crushed for bonus ore; push loose rock chunks sideways into gaps to seal off the grub or clear a path; hit quota and reach the gate to advance; escalating caverns add denser rock, tighter slopes and faster grubs",
+  "theme": "dithered synthwave cavern-dig — a chunky-pixel digger tunnels through dithered ochre-and-void earth past glowing cyan ore veins and rolling magenta-lit rock chunks",
+  "art_direction": "earth/rock tiles built from a small chunky-pixel tileset with ordered-dither texture standing in for rock grain; ore veins render as a bright fixed-palette accent colour against the dithered dirt for instant legibility",
+  "juice_pack": "rumble-crunch",
+  "difficulty_curve": "gentle→gauntlet",
+  "monetization_slots": [
+    "cabinet_banner",
+    "insert_coin_jar",
+    "arcade_pass_gate"
+  ],
+  "seo_target": "dig tunnel rolling rock puzzle game unblocked",
+  "art_shader": "c64-dither-dig-v1",
+  "parents": [],
+  "engine_version": "engine.current",
+  "created_confidence": "pre-traffic",
+  "source_inspiration": "Boulder Dash (C64, 1984 — First Star Software) — the genre-founding dig-and-collect gravity puzzle with falling rocks, a diamond quota, a spreading amoeba hazard and a countdown exit; one of the most cloned C64 designs ever made. (Review-only context.)",
+  "divergence": "Diverges ≥2 signature mechanics from the widely-cloned full combo: (1) replaces the spreading/growing amoeba organism hazard with a roaming (non-spreading) hazard-grub that hunts rather than grows — no organism-spread mechanic at all; (2) replaces simple vertical delayed-fall drop-and-crush rock physics with a rolling/momentum model where rocks roll down carved slopes — a materially different physics rule, not a re-skin of the same drop-and-crush timing."
+}
