@@ -173,6 +173,7 @@
       push:   function () { noise(0.10, { gain: 0.16 }); },
       roll:   function () { noise(0.06, { gain: 0.08 }); },
       bump:   function () { square(150, 0.05, { gain: 0.10, slideTo: 110 }); },
+      warn:   function () { square(380, 0.045, { gain: 0.055, slideTo: 320 }); },
       unlock: function () { filterSweep("square", 300, 0.42, 220, 1700, { gain: 0.26 }); },
       crush:  function () { noise(0.14, { gain: 0.24 }); square(90, 0.14, { gain: 0.20, slideTo: 46 }); },
       hurt:   function () { triangle(220, 0.26, { gain: 0.24, slideTo: 76 }); },
@@ -281,18 +282,32 @@
     } catch (e) { deck = null; }
   })();
 
-  /* ---- difficulty curve (gentle→gauntlet) ------------------------------------------------ */
+  /* ---- difficulty curve (gentle→gauntlet) ------------------------------------------------
+   * QA (first-submit FAIL, fun 0.74/eng 6.5): cavern 1 was NOT gentle — 13 rocks packed into
+   * the small starting grid, with almost no telegraph, crushed 5/5 bots within 1-6s. Quota and
+   * the countdown had huge slack (never the bottleneck), so the fix is density + reaction time
+   * on level 1 specifically, NOT overall pacing. Level 1 is hand-capped low; the level>=2 ramp
+   * is untouched (still `10 + level*3`, capped 64) so the promised gentle→gauntlet curve holds.
+   */
+  var LEVEL1_ROCK_COUNT = 7;   // was 13 (10 + 1*3) — QA root cause; ~half density on the tutorial cavern
   function paramsFor(level) {
     return {
       quota: Math.min(46, 8 + level * 2),
       timeLimit: Math.max(42, 92 - level * 4),
-      rockCount: Math.min(64, 10 + level * 3),
+      rockCount: level <= 1 ? LEVEL1_ROCK_COUNT : Math.min(64, 10 + level * 3),
       bedrockClusters: Math.min(10, 1 + Math.floor(level / 2)),
       grubCount: Math.min(4, 1 + Math.floor(level / 3)),
       grubIntervalMs: Math.max(150, 620 - level * 32)
     };
   }
   var ROCK_TICK_MS = 130;      // rock physics cadence (density scales with level, not this)
+  // Telegraph/settle beat (QA fix #1 + #2): a RESTING rock that just became free to move (e.g. the
+  // player dug the tile that opens its fall/roll path) wobbles in place for ROCK_WOBBLE_MS before
+  // it actually moves, instead of moving the very next 130ms tick. That's the reaction window QA's
+  // bots didn't have. A rock already mid-fall/roll (momentum chain) is NOT re-telegraphed each tick
+  // — it's already visibly moving, so the escalation pacing for level 2+ is untouched.
+  var ROCK_WOBBLE_MS = 240;
+  var WIN_LEVEL = 10;          // capstone depth — clearing this cavern's gate is BREACH COMPLETE
   var MOVE_FIRST_MS = 170, MOVE_REPEAT_MS = 108;   // hold-to-repeat dig/move cadence
   var ORE_PTS = 55, GRUB_CRUSH_PTS = 160;
 
@@ -362,7 +377,7 @@
     for (var k = 0; k < p.rockCount; k++) {
       var rs = randInterior(); if (!rs) break;
       grid[rs[0]][rs[1]] = "."; mark(rs[0], rs[1]);
-      rocks.push({ r: rs[0], c: rs[1], falling: false, rollDir: 0, momentum: 0, animT: 0, animFromR: rs[0], animFromC: rs[1] });
+      rocks.push({ r: rs[0], c: rs[1], falling: false, rollDir: 0, momentum: 0, wobble: 0, animT: 0, animFromR: rs[0], animFromC: rs[1] });
     }
     // hazard-grubs — dormant in their own den pocket until the player digs a tunnel to them
     var grubs = [];
@@ -375,7 +390,7 @@
       if (!gs) gs = randInterior();
       if (!gs) break;
       grid[gs[0]][gs[1]] = "."; mark(gs[0], gs[1]);
-      grubs.push({ r: gs[0], c: gs[1], acc: rng() * p.grubIntervalMs, pulse: 0 });
+      grubs.push({ r: gs[0], c: gs[1], lastR: -1, lastC: -1, acc: rng() * p.grubIntervalMs, pulse: 0 });
     }
 
     return {
@@ -396,7 +411,9 @@
     S.heldDir = null; S.repeatT = 0; S.rockAcc = 0;
     S.gateOpen = false;
     hud();
-    showToast("CAVERN " + level);
+    // fun-lift: tell the player what's coming (rock density) instead of letting the ramp
+    // ambush them — escalation you can SEE is tense; escalation you can't is just unfair.
+    showToast(level === 1 ? "CAVERN 1 — dig in" : "CAVERN " + level + " · " + cav.rocks.length + " rocks incoming");
     emit("level", level, "count", {});
   }
 
@@ -423,6 +440,7 @@
       S.gateOpen = true;
       S.grid[S.gateR][S.gateC] = "X";
       Sound.play("unlock");
+      if (!reduce) S.flash = Math.max(S.flash, 0.3);
       showToast("GATE OPEN — reach it!");
       emit("quest_progress", S.ore, "count", { kind: "quota_met", total: S.ore });
     }
@@ -460,11 +478,19 @@
   function levelClear() {
     var bonus = Math.round(S.timeLeft * 5) + S.level * 300;
     S.score += bonus; hud();
-    Sound.play("clear");
     if (!reduce) S.flash = 0.4;
-    showToast("CAVERN CLEAR +" + bonus);
     emit("score", S.score, "count");
     xp(bonus);
+    // win capstone (QA fix #4): forceWin() aside, a real run reaches "win" by clearing the
+    // target cavern depth's gate — endGame(true) was previously dead code, so "BREACH COMPLETE"
+    // was unreachable. This gives the session a satisfying end instead of only ever dying.
+    if (S.level >= WIN_LEVEL) {
+      showToast("BREACH COMPLETE! +" + bonus);
+      endGame(true);
+      return;
+    }
+    Sound.play("clear");
+    showToast("CAVERN CLEAR +" + bonus);
     newCavern(S.level + 1);
   }
 
@@ -493,7 +519,7 @@
       var destGrub = grubAt(pushR, pushC);
       if (destGrub) crushGrub(destGrub, pushR, pushC);
       rock.animFromR = rock.r; rock.animFromC = rock.c; rock.animT = 1;   // capture OLD cell before mutating
-      rock.r = pushR; rock.c = pushC; rock.momentum = 0; rock.rollDir = 0; rock.falling = false;
+      rock.r = pushR; rock.c = pushC; rock.momentum = 0; rock.rollDir = 0; rock.falling = false; rock.wobble = 0;
       Sound.play("push");
       movePlayerTo(tr, tc);
       return true;
@@ -501,10 +527,20 @@
 
     if (tt === "D" || tt === "O") {
       if (tt === "O") {
+        var prevOre = S.ore;
         S.ore++; S.score += ORE_PTS; hud();
         emit("quest_progress", S.ore, "count", { kind: "ore", total: S.ore });
         emit("score", S.score, "count");
         Sound.play("ore"); spawnCrumbs(tr, tc, true);
+        // fun-lift: a felt "ore-bank" beat at each quarter of quota — reuses the existing
+        // flash/particle/toast pipeline, no new juice system, just a clearer reward cadence.
+        if (!S.gateOpen && S.quota > 0) {
+          var milestone = Math.floor((S.ore / S.quota) * 4) > Math.floor((prevOre / S.quota) * 4);
+          if (milestone) {
+            if (!reduce) { S.flash = Math.max(S.flash, 0.18); spawnCrumbs(tr, tc, true); }
+            showToast("ORE BANKED " + S.ore + "/" + S.quota);
+          }
+        }
       } else { Sound.play("dig"); spawnCrumbs(tr, tc, false); }
       S.grid[tr][tc] = ".";
       checkGateUnlock();
@@ -532,9 +568,28 @@
    */
   function stepRocks() {
     var order = S.rocks.slice().sort(function (a, b) { return b.r - a.r; }); // bottom rows first
-    var anyRoll = false;
+    var anyRoll = false, anyWarn = false;
     for (var i = 0; i < order.length; i++) {
       var rock = order[i];
+
+      // ---- telegraph/settle beat (QA fix #1+#2): a rock at REST that just became free to
+      // move (dug open above/beside it) wobbles for ROCK_WOBBLE_MS before it actually moves —
+      // that's the reaction window. A rock already mid-fall/roll (falling===true) skips this
+      // and moves immediately every tick, same as before — no extra delay on an escalating chain.
+      if (!rock.falling) {
+        if (rock.wobble > 0) {
+          rock.wobble -= ROCK_TICK_MS;
+          if (rock.wobble > 0) continue;         // still telegraphing — hold position
+          rock.wobble = 0;                        // telegraph finished — fall through and move now
+        } else {
+          var canFallNow = cellFreeForRock(rock.r + 1, rock.c);
+          var canRollLNow = !canFallNow && cellFreeForRock(rock.r + 1, rock.c - 1) && cellFreeForRock(rock.r, rock.c - 1);
+          var canRollRNow = !canFallNow && cellFreeForRock(rock.r + 1, rock.c + 1) && cellFreeForRock(rock.r, rock.c + 1);
+          if (canFallNow || canRollLNow || canRollRNow) { rock.wobble = ROCK_WOBBLE_MS; anyWarn = true; continue; }
+          continue; // resting, nothing newly open — stays put
+        }
+      }
+
       var br = rock.r + 1, bc = rock.c;
       if (cellFreeForRock(br, bc)) {
         landRock(rock, br, bc);
@@ -561,6 +616,7 @@
       else { rock.falling = false; rock.momentum = 0; rock.rollDir = 0; }
     }
     if (anyRoll && !reduce) Sound.play("roll");
+    if (anyWarn) Sound.play("warn");
   }
   function landRock(rock, nr, nc) {
     var g = grubAt(nr, nc);
@@ -570,24 +626,54 @@
     rock.r = nr; rock.c = nc;
   }
 
-  /* ---- hazard-grub AI: roams dug tunnels and HUNTS — never spreads/grows ----------------- */
+  /* ---- hazard-grub AI: roams dug tunnels and HUNTS — never spreads/grows -----------------
+   * QA fix #3: the original AI was pure 1-tile greedy Manhattan-distance hunting, which jitters
+   * (flip-flops between two equally-good neighbours tick to tick) and can walk into dead-end
+   * pockets a genuinely-hunting creature would avoid. Two small, cheap additions (still O(1)
+   * neighbours, no real pathfinding/BFS, so it stays exactly as fast as before — NOT unfairly
+   * faster):
+   *   1) a 1-ply lookahead — score each candidate by the BEST distance it can reach one further
+   *      step from there, so it prefers a corridor that keeps closing the gap over a pocket that
+   *      dead-ends, without ever seeing more than 2 tiles ahead.
+   *   2) anti-oscillation — among still-tied candidates, avoid immediately reversing back onto
+   *      the tile it just came from, so it doesn't visibly jitter in a narrow dead-end tunnel.
+   */
   function stepGrub(g) {
-    var cands = [];
     var deltas = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    function openCell(r, c) {
+      if (!inBounds(r, c)) return false;
+      var t = S.grid[r][c];
+      return (t === "." || t === "X") && !rockAt(r, c);
+    }
+    var cands = [];
     for (var i = 0; i < deltas.length; i++) {
       var nr = g.r + deltas[i][0], nc = g.c + deltas[i][1];
-      if (!inBounds(nr, nc)) continue;
-      var t = S.grid[nr][nc];
-      if ((t === "." || t === "X") && !rockAt(nr, nc)) cands.push([nr, nc]);
+      if (openCell(nr, nc)) cands.push([nr, nc]);
     }
     if (!cands.length) return;
-    var best = null, bestD = Infinity;
-    for (var k = 0; k < cands.length; k++) {
-      var d = Math.abs(cands[k][0] - S.player.r) + Math.abs(cands[k][1] - S.player.c);
-      if (d < bestD) { bestD = d; best = [cands[k]]; }
-      else if (d === bestD) best.push(cands[k]);
-    }
-    var pick = best[ri(best.length)];
+
+    var scored = cands.map(function (cd) {
+      var d1 = Math.abs(cd[0] - S.player.r) + Math.abs(cd[1] - S.player.c);
+      var d2 = d1; // 1-ply lookahead: best distance reachable from cd after one more step
+      for (var j = 0; j < deltas.length; j++) {
+        var nr2 = cd[0] + deltas[j][0], nc2 = cd[1] + deltas[j][1];
+        if (!openCell(nr2, nc2)) continue;
+        var dd = Math.abs(nr2 - S.player.r) + Math.abs(nc2 - S.player.c);
+        if (dd < d2) d2 = dd;
+      }
+      return { cd: cd, d1: d1, d2: d2, back: (cd[0] === g.lastR && cd[1] === g.lastC) };
+    });
+    scored.sort(function (a, b) {
+      if (a.d2 !== b.d2) return a.d2 - b.d2;
+      if (a.d1 !== b.d1) return a.d1 - b.d1;
+      if (a.back !== b.back) return a.back ? 1 : -1;   // prefer NOT backtracking among ties
+      return 0;
+    });
+    var top = scored[0];
+    var tied = scored.filter(function (s) { return s.d2 === top.d2 && s.d1 === top.d1 && s.back === top.back; });
+    var pick = tied[ri(tied.length)].cd;
+
+    g.lastR = g.r; g.lastC = g.c;
     g.r = pick[0]; g.c = pick[1]; g.pulse = 1;
     if (g.r === S.player.r && g.c === S.player.c) loseLife("grub");
   }
@@ -723,8 +809,22 @@
       var rk = S.rocks[i];
       var lerp = rk.animT || 0;
       var rr = rk.r - (rk.r - rk.animFromR) * lerp, rc = rk.c - (rk.c - rk.animFromC) * lerp;
-      var rx = rc * TILE_LR, ry = rr * TILE_LR;
-      lrGradient(cctx, rx, ry, TILE_LR, TILE_LR, PAL.MAG2, PAL.MAG0, true);
+      // QA fix #2 — readable roll telegraph: a wobbling (about-to-move) rock gets a fast
+      // crimson-pulse outline + a tiny jitter shake, distinct from its normal magenta idle look,
+      // so a rock that's about to drop/roll reads as a clear warning, not a 1px highlight.
+      var wob = rk.wobble > 0;
+      var jx = wob && !reduce ? Math.sin(t * 55 + rk.r * 3.1 + rk.c * 1.7) * 0.7 : 0;
+      var jy = wob && !reduce ? Math.cos(t * 47 + rk.r * 1.3 + rk.c * 2.9) * 0.5 : 0;
+      var rx = rc * TILE_LR + jx, ry = rr * TILE_LR + jy;
+      lrGradient(cctx, rx, ry, TILE_LR, TILE_LR, wob ? shade(PAL.MAG3, 0.4) : PAL.MAG2, PAL.MAG0, true);
+      if (wob) {
+        var pulse = 0.55 + 0.45 * Math.sin(t * 20);
+        cctx.fillStyle = shade(PAL.CRIMSON, pulse * 0.4);
+        cctx.fillRect(rx, ry, TILE_LR, 1);
+        cctx.fillRect(rx, ry + TILE_LR - 1, TILE_LR, 1);
+        cctx.fillRect(rx, ry, 1, TILE_LR);
+        cctx.fillRect(rx + TILE_LR - 1, ry, 1, TILE_LR);
+      }
       var hi = shade(PAL.MAG3, 0.35);
       cctx.fillStyle = hi;
       var hx = rk.rollDir < 0 ? rx + 1 : rx + TILE_LR - 2;
@@ -1001,7 +1101,10 @@
       // force-fill ore to the current quota (QA: "the gate unlocks reachably")
       forceQuota: function () { if (!S) return -1; S.ore = S.quota; checkGateUnlock(); hud(); return S.ore; },
       // force a WIN by teleporting to (and clearing) the open gate
-      forceWin: function () { if (!S) startGame(); S.ore = S.quota; checkGateUnlock(); S.player.r = S.gateR; S.player.c = S.gateC; levelClear(); return S.mode; },
+      // forceWin now genuinely reaches mode==="win": levelClear() only routes to endGame(true)
+      // once S.level >= WIN_LEVEL (the real capstone), so QA jumps the level there first — same
+      // deterministic teleport-and-clear the hook always did, just landed on the capstone cavern.
+      forceWin: function () { if (!S) startGame(); S.level = WIN_LEVEL; S.ore = S.quota; checkGateUnlock(); S.player.r = S.gateR; S.player.c = S.gateC; levelClear(); return S.mode; },
       // force a LOSE by draining lives directly (bypasses the timer/hazards for determinism)
       forceLose: function () { if (!S) startGame(); S.lives = 1; S.player.invuln = 0; loseLife("qa"); return S.mode; },
       forceTimeout: function () { if (!S) startGame(); S.timeLeft = 0; return S.mode; }
